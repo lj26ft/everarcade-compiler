@@ -28,6 +28,7 @@ fn cli_flow() {
             fixture_path().to_str().unwrap(),
             "--state",
             s,
+            "--allow-bincode-package",
         ]
         .as_slice(),
         ["verify", "--state", s].as_slice(),

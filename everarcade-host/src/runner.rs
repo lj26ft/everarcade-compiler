@@ -2,7 +2,7 @@ use std::fs;
 
 use execution_core::{
     external::anchor_emission::emit_external_anchor_receipt,
-    vm::{execute_vm_boundary, validate_vm_receipt, VmExecutionInput, VmExecutionReceipt},
+    vm::{execute_vm_boundary, validate_vm_receipt, VmExecutionReceipt},
 };
 use sha2::{Digest, Sha256};
 
@@ -15,32 +15,36 @@ use crate::{
         anchor_intent::EvernodeAnchorIntent, host_manifest::HostManifest,
         instance::compute_vm_instance_root,
     },
-    package_loader::load_package,
+    package_loader::{load_package, LoadOptions},
     persistence::HostPaths,
     receipt_store::write_receipt,
+    world_evr_state::write_records,
     xrpl::transaction_builder::build_anchor_intent,
 };
 
 pub struct HostRunResult {
     pub receipt: VmExecutionReceipt,
+    /// The recomputed package_hash of the supplied package (also receipt.package_root).
+    pub package_hash: [u8; 32],
 }
 
+/// Load the supplied package, execute once and write the state records.
+/// The package is loaded and the receipt validated before anything is written, so a load
+/// refusal leaves the state folder untouched.
 pub fn run_package_once(config: HostConfig) -> Result<HostRunResult, HostError> {
-    let package = load_package(&config.package_path)?;
-    let paths = HostPaths::new(config.data_dir);
-    paths.ensure()?;
-    let input = VmExecutionInput {
-        package_manifest_root: package.execution_root,
-        civilization_root: package.execution_root,
-        pre_state_root: package.replay_root,
-        prior_replay_root_value: package.replay_root,
-        checkpoint_root: package.checkpoint_root,
-        payload_root: package.proof_root,
-    };
+    let package = load_package(
+        &config.package_path,
+        LoadOptions {
+            allow_bincode_package: config.allow_bincode_package,
+        },
+    )?;
+    let input = package.vm_input();
     let (receipt, _) = execute_vm_boundary(&input);
     if !validate_vm_receipt(&receipt) {
         return Err(HostError::InvalidReceipt);
     }
+    let paths = HostPaths::new(config.data_dir);
+    paths.ensure()?;
     let _receipt_path = write_receipt(&paths.receipts, &receipt)?;
     let _checkpoint_path = write_checkpoint_root(&paths.checkpoints, &receipt.checkpoint_root)?;
     let external = emit_external_anchor_receipt(receipt.anchor_root);
@@ -76,5 +80,9 @@ pub fn run_package_once(config: HostConfig) -> Result<HostRunResult, HostError> 
             evernode_intent: serde_json::to_value(evernode_intent).unwrap(),
         },
     )?;
-    Ok(HostRunResult { receipt })
+    write_records(&paths.root, &package, &receipt, &manifest)?;
+    Ok(HostRunResult {
+        receipt,
+        package_hash: package.package_hash,
+    })
 }

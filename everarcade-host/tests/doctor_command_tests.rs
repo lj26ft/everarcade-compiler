@@ -20,7 +20,8 @@ fn doctor_succeeds_after_single_run() {
             "--package",
             pkg.to_str().unwrap(),
             "--state",
-            state.to_str().unwrap()
+            state.to_str().unwrap(),
+            "--allow-bincode-package"
         ])
         .status()
         .unwrap()

@@ -1,5 +1,7 @@
 use std::{fmt::Display, io};
 
+use crate::world_evr::Refusal;
+
 #[derive(Debug)]
 pub enum HostError {
     MissingPackage,
@@ -13,6 +15,12 @@ pub enum HostError {
     InvalidArgs(String),
     Encode(bincode::Error),
     Decode(bincode::Error),
+    /// v1 load refusal: stdout `refusal=<CODE>`, exit 2, nothing written to the state folder.
+    Refusal(Refusal),
+    /// Bincode path with the flag on: the CodecError of the strict decode, nothing substituted.
+    Codec(String),
+    /// replay-verify found a difference between the replayed and the recorded run.
+    ReplayMismatch(String),
 }
 
 impl Display for HostError {
@@ -29,6 +37,9 @@ impl Display for HostError {
             Self::InvalidArgs(e) => write!(f, "invalid args: {e}"),
             Self::Encode(e) => write!(f, "encode error: {e}"),
             Self::Decode(e) => write!(f, "decode error: {e}"),
+            Self::Refusal(r) => write!(f, "refusal={}: {}", r.code.as_str(), r.detail),
+            Self::Codec(e) => write!(f, "{e}"),
+            Self::ReplayMismatch(e) => write!(f, "replay mismatch: {e}"),
         }
     }
 }

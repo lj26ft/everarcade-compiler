@@ -30,6 +30,7 @@ fn deploy_proof_emits_end_to_end_chain() {
             "live",
             "--node",
             "evernode-op-a",
+            "--allow-bincode-package",
         ])
         .output()
         .unwrap();

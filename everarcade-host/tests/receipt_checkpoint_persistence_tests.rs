@@ -21,7 +21,8 @@ fn receipt_checkpoint_written() {
     let _ = run_package_once(HostConfig::new(
         fixture_path().to_str().unwrap(),
         d.as_path(),
-    ))
+    )
+    .with_bincode_package())
     .unwrap();
     assert!(d.as_path().join("receipts").exists());
     assert!(d.as_path().join("checkpoints").exists());

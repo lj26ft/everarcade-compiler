@@ -9,8 +9,9 @@ use everarcade_host::{
     error::HostError,
     fixture::generate_fixture_to_path,
     index::index_rebuild::rebuild_indexes,
+    package_loader::{load_package, LoadOptions, BINCODE_PACKAGE_FLAG},
     persistence::HostPaths,
-    replay_engine::verify_receipt_replay,
+    replay_engine::{replay_verify_state, verify_receipt_replay, REPLAY_MISMATCH_LINE, REPLAY_OK_LINE},
     run_package_once,
     state_folder::{
         manifest_rebuild::repair_manifest,
@@ -18,7 +19,7 @@ use everarcade_host::{
         storage_report::storage_report,
         validation::validate,
     },
-    verify::verify_state,
+    verify::{package_verify::verify_package_against_state, verify_state},
 };
 
 const HELP_TEXT: &str = r#"EverArcade Host Operator
@@ -26,12 +27,14 @@ const HELP_TEXT: &str = r#"EverArcade Host Operator
 Commands:
   init --state <path>
   generate-fixture --output <path>
-  run --package <path> --state <path>
+  run --package <path> --state <path> [--allow-bincode-package]
   verify --state <path>
+  verify --package <world.evr dir> [--state <path>] [--allow-bincode-package]
   status --state <path>
   deploy-proof --package <path> --state <path>
   debug --state <path>
-  replay-verify --package <path> --receipt <path>
+  replay-verify --package <world.evr dir> --state <path> [--allow-bincode-package]
+  replay-verify --package <path> --receipt <path> [--allow-bincode-package]
   restore-verify --package <path> --receipt <path> --checkpoint <path>
   lineage-verify --lineage <path>
   chain-restore-verify --package <path> --checkpoint <path> --lineage <path> --receipt <path> [--receipt <path> ...]
@@ -159,9 +162,27 @@ Examples:
   everarcade-host verify --state ~/.everarcade"#;
 
 fn main() {
-    if let Err(e) = run_cli() {
-        eprintln!("{e}");
-        std::process::exit(1);
+    use std::io::Write;
+    match run_cli() {
+        Ok(()) => {}
+        Err(HostError::Refusal(r)) => {
+            // O-13: one stdout line refusal=<CODE>, exit 2, nothing written to the state folder.
+            println!("refusal={}", r.code.as_str());
+            eprintln!("{}", r.detail);
+            let _ = std::io::stdout().flush();
+            std::process::exit(2);
+        }
+        Err(HostError::ReplayMismatch(e)) => {
+            // O-18: one stdout line, exit 3.
+            println!("{REPLAY_MISMATCH_LINE}");
+            eprintln!("{e}");
+            let _ = std::io::stdout().flush();
+            std::process::exit(3);
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -673,6 +694,8 @@ fn run_cli() -> Result<(), HostError> {
         .get(1)
         .ok_or_else(|| HostError::InvalidArgs("missing command".into()))?;
     let state = PathBuf::from(arg_value(&args, "--state").unwrap_or_else(|| ".everarcade".into()));
+    let allow_bincode_package = args.iter().any(|a| a == BINCODE_PACKAGE_FLAG);
+    let load_options = LoadOptions { allow_bincode_package };
     match cmd.as_str() {
         "lease-list"
         | "lease-audit"
@@ -715,33 +738,46 @@ fn run_cli() -> Result<(), HostError> {
         "run" => {
             let package =
                 PathBuf::from(arg_value(&args, "--package").ok_or(HostError::MissingPackage)?);
-            if !package.exists() {
-                return Err(HostError::MissingPackage);
+            let mut config = HostConfig::new(package, state.clone());
+            if allow_bincode_package {
+                config = config.with_bincode_package();
             }
-            let result = run_package_once(HostConfig::new(package, state.clone()))?;
+            let result = run_package_once(config)?;
             let mut manifest =
                 read_node_manifest(&state).unwrap_or_else(|_| NodeManifest::new("everarcade-node"));
             manifest.last_receipt_root = Some(hex::encode(result.receipt.receipt_id));
             manifest.last_checkpoint_root = Some(hex::encode(result.receipt.checkpoint_root));
             manifest.last_anchor_root = Some(hex::encode(result.receipt.receipt_id));
             write_node_manifest(&state, &manifest)?;
+            println!("package_hash={}", hex::encode(result.package_hash));
             println!("receipt={}", hex::encode(result.receipt.receipt_id));
         }
         "verify" => {
-            let report = verify_state(&state)?;
-            if !report.all_valid() {
-                return Err(HostError::VerificationFailed(format!(
-                    "package_valid={} receipt_valid={} checkpoint_valid={} anchor_valid={}",
-                    report.package_valid,
-                    report.receipt_valid,
-                    report.checkpoint_valid,
-                    report.anchor_valid
-                )));
+            if let Some(package_arg) = arg_value(&args, "--package") {
+                // v1: load with every binding check, recompute package_hash and, when
+                // --state is given, require the recorded package_hash to equal it.
+                let package = load_package(Path::new(&package_arg), load_options)?;
+                if arg_value(&args, "--state").is_some() {
+                    verify_package_against_state(&package, &state)?;
+                }
+                println!("package_hash={}", package.package_hash_hex());
+                println!("verify=ok");
+            } else {
+                let report = verify_state(&state)?;
+                if !report.all_valid() {
+                    return Err(HostError::VerificationFailed(format!(
+                        "package_valid={} receipt_valid={} checkpoint_valid={} anchor_valid={}",
+                        report.package_valid,
+                        report.receipt_valid,
+                        report.checkpoint_valid,
+                        report.anchor_valid
+                    )));
+                }
+                let manifest = read_node_manifest(&state)
+                    .unwrap_or_else(|_| NodeManifest::new("everarcade-node"));
+                write_node_manifest(&state, &manifest)?;
+                println!("verify=ok");
             }
-            let manifest =
-                read_node_manifest(&state).unwrap_or_else(|_| NodeManifest::new("everarcade-node"));
-            write_node_manifest(&state, &manifest)?;
-            println!("verify=ok");
         }
 
         "partition-status" | "region-status" | "orchestration-status" => {
@@ -2036,20 +2072,27 @@ fn run_cli() -> Result<(), HostError> {
         "replay-verify" => {
             let package =
                 PathBuf::from(arg_value(&args, "--package").ok_or(HostError::MissingPackage)?);
-            let receipt_path = PathBuf::from(
-                arg_value(&args, "--receipt")
-                    .ok_or_else(|| HostError::InvalidArgs("missing --receipt".into()))?,
-            );
-            let report = verify_receipt_replay(&package, &receipt_path)?;
-            if !report.verified() {
-                return Err(HostError::VerificationFailed(format!(
-                    "receipt_canonical_valid={} package_matches_receipt={} deterministic_replay_match={}",
-                    report.receipt_canonical_valid,
-                    report.package_matches_receipt,
-                    report.deterministic_replay_match
-                )));
+            if arg_value(&args, "--receipt").is_none() && arg_value(&args, "--state").is_some() {
+                // v1 form: replay the run recorded in --state from the supplied package.
+                let loaded = load_package(&package, load_options)?;
+                replay_verify_state(&loaded, &state)?;
+                println!("{REPLAY_OK_LINE}");
+            } else {
+                let receipt_path = PathBuf::from(
+                    arg_value(&args, "--receipt")
+                        .ok_or_else(|| HostError::InvalidArgs("missing --receipt".into()))?,
+                );
+                let report = verify_receipt_replay(&package, &receipt_path, load_options)?;
+                if !report.verified() {
+                    return Err(HostError::VerificationFailed(format!(
+                        "receipt_canonical_valid={} package_matches_receipt={} deterministic_replay_match={}",
+                        report.receipt_canonical_valid,
+                        report.package_matches_receipt,
+                        report.deterministic_replay_match
+                    )));
+                }
+                println!("{REPLAY_OK_LINE}");
             }
-            println!("replay_verify=ok");
         }
         "deploy-proof" => {
             let package =
@@ -2057,7 +2100,11 @@ fn run_cli() -> Result<(), HostError> {
             let profile = arg_value(&args, "--profile").unwrap_or_else(|| "dry-run".into());
             let node = arg_value(&args, "--node").unwrap_or_else(|| "evernode-operator-1".into());
             HostPaths::new(state.clone()).ensure()?;
-            let result = run_package_once(HostConfig::new(package, state.clone()))?;
+            let mut config = HostConfig::new(package, state.clone());
+            if allow_bincode_package {
+                config = config.with_bincode_package();
+            }
+            let result = run_package_once(config)?;
             let receipt_hex = hex::encode(result.receipt.receipt_id);
             let checkpoint_hex = hex::encode(result.receipt.checkpoint_root);
             let anchor = submit_xrpl_anchor_intent(&receipt_hex)?;

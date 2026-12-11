@@ -23,7 +23,10 @@ fn host_run_persists_and_queues_anchor() {
     let package_path = base.join("civilization_package.bin");
     save_package(&package_path, &fixture_package()).unwrap();
 
-    let out = run_package_once(HostConfig::new(&package_path, base.join(".everarcade"))).unwrap();
+    // #115 Step 1: a bincode package runs only with the explicit opt-in.
+    let out =
+        run_package_once(HostConfig::new(&package_path, base.join(".everarcade")).with_bincode_package())
+            .unwrap();
     let rid = hex::encode(out.receipt.receipt_id);
     assert!(base
         .join(".everarcade/receipts")

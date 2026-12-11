@@ -30,7 +30,8 @@ fn verify_fails_on_corrupt_receipt() {
             "--package",
             fixture_path().to_str().unwrap(),
             "--state",
-            d.as_path().to_str().unwrap()
+            d.as_path().to_str().unwrap(),
+            "--allow-bincode-package"
         ])
         .status()
         .unwrap()

@@ -58,7 +58,7 @@ Treat renderer, history, federation, XRPL settlement, Xahau hooks, GPU marketpla
 
 ## Day 1 contributor (canonical gate)
 
-Prerequisites: Node.js 18+, Rust/Cargo. **No network required after clone** — dependencies ship in `dist/vendor.tar.gz`.
+Prerequisites: Node.js 22.23.1 (pinned in `.nvmrc`), Rust/Cargo. **No network required after clone** — dependencies ship in `dist/vendor.tar.gz`.
 
 ```bash
 bash scripts/check_prerequisites.sh

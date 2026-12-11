@@ -20,7 +20,8 @@ fn storage_report_counts_artifacts() {
     let fixture = root.join("fixture.bin");
     generate_fixture_to_path(&fixture).expect("fixture");
 
-    let _ = run_package_once(HostConfig::new(fixture, state.clone())).expect("run");
+    let _ = run_package_once(HostConfig::new(fixture, state.clone()).with_bincode_package())
+        .expect("run");
     let report = storage_report(&state).expect("report");
 
     assert!(report.receipt_count >= 1);

@@ -15,26 +15,39 @@ fn fixture_path() -> std::path::PathBuf {
 }
 
 use everarcade_host::{
-    fixture::generate_fixture_to_path, package_loader::load_package, run_package_once, HostConfig,
+    error::HostError,
+    fixture::generate_fixture_to_path,
+    package_loader::{load_package, LoadOptions},
+    run_package_once,
+    world_evr::{sha256, RefusalCode},
+    HostConfig,
 };
-use execution_core::vm::{validate_vm_receipt, VmExecutionInput};
+use execution_core::vm::validate_vm_receipt;
 
+// #115 Step 1: the bincode fixture is used only when passed explicitly with the flag on.
 #[test]
 fn fixture_round_trip() {
-    let pkg = load_package(fixture_path().as_path()).unwrap();
-    let _input = VmExecutionInput {
-        package_manifest_root: pkg.execution_root,
-        civilization_root: pkg.execution_root,
-        pre_state_root: pkg.replay_root,
-        prior_replay_root_value: pkg.replay_root,
-        checkpoint_root: pkg.checkpoint_root,
-        payload_root: pkg.proof_root,
-    };
-    let dir = temp_path();
-    let out = run_package_once(HostConfig::new(
-        fixture_path().to_str().unwrap(),
-        dir.as_path(),
-    ))
+    let path = fixture_path();
+    let pkg = load_package(
+        path.as_path(),
+        LoadOptions {
+            allow_bincode_package: true,
+        },
+    )
     .unwrap();
+    assert_eq!(pkg.package_hash, sha256(&std::fs::read(&path).unwrap()));
+    let dir = temp_path();
+    let out = run_package_once(HostConfig::new(path.to_str().unwrap(), dir.as_path()).with_bincode_package())
+        .unwrap();
     assert!(validate_vm_receipt(&out.receipt));
+    assert_eq!(out.receipt.package_root, pkg.package_hash);
+}
+
+#[test]
+fn fixture_is_refused_without_the_flag() {
+    let path = fixture_path();
+    match load_package(path.as_path(), LoadOptions::default()) {
+        Err(HostError::Refusal(r)) => assert_eq!(r.code, RefusalCode::PkgFormatUnsupported),
+        other => panic!("expected PKG_FORMAT_UNSUPPORTED, got {:?}", other.map(|p| p.package_hash)),
+    }
 }
